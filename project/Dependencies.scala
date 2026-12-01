@@ -6,7 +6,7 @@ object Dependencies {
   val CassandraDriver = "com.datastax.cassandra" % "cassandra-driver-core" % "3.11.5"
   val KafkaClients = "org.apache.kafka" % "kafka-clients" % "4.4.0"
   val PlayJson = "org.playframework" %% "play-json" % "3.0.6"
-  val Lz4 = "at.yawk.lz4" % "lz4-java" % "1.14.1"
+  val Lz4 = "at.yawk.lz4" % "lz4-java" % "1.15.0"
 
   private val PekkoExtensionVersion = "2.2.0"
   val PlayJsonJsoniter = "com.evolution" %% "play-json-jsoniter" % "1.5.1"
