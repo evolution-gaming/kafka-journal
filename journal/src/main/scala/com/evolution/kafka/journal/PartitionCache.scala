@@ -354,10 +354,6 @@ private[journal] object PartitionCache {
                 min = records.head.offset,
                 max = records.last.offset,
               )
-              recordsById = records.toVector
-                .collect { case Record(offset, Some(data)) => (offset, data) }
-                .groupBy { case (_, data) => data.id }
-
               result <- 0.tailRecM { counter =>
                 ref
                   .access
@@ -366,6 +362,9 @@ private[journal] object PartitionCache {
                       state
                         .liftTo[F]
                         .flatMap { state =>
+                          val recordsById = records.toVector.collect {
+                            case Record(offset, Some(data)) if state.offset.forall { _ < offset } => (offset, data)
+                          }.groupBy { case (_, data) => data.id }
                           val entriesNotLimited = Entries.add(state.entries, bounds, recordsById)
                           entriesNotLimited
                             .limit(maxSize, dropUponLimit)

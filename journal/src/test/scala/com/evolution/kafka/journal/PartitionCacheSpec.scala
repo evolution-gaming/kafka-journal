@@ -876,6 +876,34 @@ class PartitionCacheSpec extends AsyncFunSuite with Matchers {
       .run()
   }
 
+  test("replicated records do not impact limits") {
+    partitionCacheOf(maxSize = 2, dropUponLimit = 0.5)
+      .use { cache =>
+        for {
+          // the consumer seeked to offset1, then the replicated offset advanced to offset2 before the first add
+          _ <- cache.remove(offset0)
+          _ <- cache.remove(offset2)
+          _ <- cache.add(
+            NonEmptyVector.of(
+              Record(id1, offset1, actionHeaderOf(seqNr0)),
+              Record(id2, offset2, actionHeaderOf(seqNr0)),
+              Record(id3, offset3, actionHeaderOf(seqNr0)),
+              Record(id4, offset4, actionHeaderOf(seqNr0)),
+            ),
+          )
+          a <- cache.get(id3, offset4)
+          _ <- IO { a shouldEqual Result.value(HeadInfo.append(offset3, seqNr0, none)) }
+          a <- cache.get(id4, offset4)
+          _ <- IO { a shouldEqual Result.value(HeadInfo.append(offset4, seqNr0, none)) }
+          a <- cache.get(id1, offset4)
+          _ <- IO { a shouldEqual Result.value(HeadInfo.empty) }
+          a <- cache.get(id2, offset4)
+          _ <- IO { a shouldEqual Result.value(HeadInfo.empty) }
+        } yield {}
+      }
+      .run()
+  }
+
   test("offset") {
     partitionCacheOf()
       .use { cache =>
