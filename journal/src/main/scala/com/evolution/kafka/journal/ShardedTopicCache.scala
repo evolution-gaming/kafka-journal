@@ -139,10 +139,13 @@ private[journal] object ShardedTopicCache {
         owned <- ownedPartitions.get
         diffs <- owned.toVector.parFlatTraverse {
           case (partition, owned) =>
-            eventual.pointer(topic, partition).flatMap {
-              case Some(offset) => owned.cache.remove(offset).map(_.map(_.value).toVector)
-              case None => Vector.empty[Long].pure[F]
-            }.recover { case ReleasedError => Vector.empty }
+            owned.cache.isEmpty.ifM(
+              Vector.empty[Long].pure[F],
+              eventual.pointer(topic, partition).flatMap {
+                case Some(offset) => owned.cache.remove(offset).map(_.map(_.value).toVector)
+                case None => Vector.empty[Long].pure[F]
+              },
+            ).recover { case ReleasedError => Vector.empty }
         }
         _ <- metrics.traverse_ { metrics =>
           avg(diffs).traverse_ { diff =>
