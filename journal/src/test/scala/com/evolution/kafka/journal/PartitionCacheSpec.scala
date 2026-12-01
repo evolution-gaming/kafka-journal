@@ -903,6 +903,30 @@ class PartitionCacheSpec extends AsyncFunSuite with Matchers {
       .run()
   }
 
+  test("isEmpty") {
+    partitionCacheOf(timeout = 10.millis)
+      .use { cache =>
+        for {
+          a <- cache.isEmpty
+          _ <- IO { a shouldEqual true }
+          _ <- cache.remove(offset0)
+          a <- cache.isEmpty
+          _ <- IO { a shouldEqual true }
+          _ <- cache.add(Record(id0, offset1, actionHeader))
+          a <- cache.isEmpty
+          _ <- IO { a shouldEqual false }
+          _ <- cache.remove(offset1)
+          a <- cache.isEmpty
+          _ <- IO { a shouldEqual true }
+          // a pending listener must be notified by `remove`, so the cache is not empty
+          _ <- cache.get(id0, offset2)
+          a <- cache.isEmpty
+          _ <- IO { a shouldEqual false }
+        } yield {}
+      }
+      .run()
+  }
+
   test("timeout when empty") {
     partitionCacheOf(timeout = 10.millis)
       .use { cache =>

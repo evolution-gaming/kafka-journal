@@ -81,6 +81,14 @@ private[journal] trait PartitionCache[F[_]] {
   def remove(offset: Offset): F[Option[PartitionCache.Diff]]
 
   /**
+   * Checks if the cache holds neither non-replicated entries nor pending listeners.
+   *
+   * In such a state [[#remove]] has nothing to drop and nobody to notify, so the caller may skip
+   * retrieving the replicated offset from the eventual storage.
+   */
+  def isEmpty: F[Boolean]
+
+  /**
    * Runtime parameters that could be used for metrics.
    *
    * The call might be relatively expensive if there are a lot of non-replicated journals, so it
@@ -497,6 +505,11 @@ private[journal] object PartitionCache {
                 }
             }
           }
+
+          def isEmpty: F[Boolean] =
+            ref.get.rethrow.map { state =>
+              state.entries.isEmpty && state.listeners.isEmpty
+            }
 
           def meters: F[Meters] = {
             ref
