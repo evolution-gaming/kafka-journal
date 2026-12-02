@@ -20,12 +20,15 @@ import scala.concurrent.duration.*
  *   How often Cassandra is being polled for the information about already replicated records.
  * @param partition
  *   Partition cache configuration as described in [[HeadCacheConfig.Partition]].
+ * @param pollTimeout
+ *   The timeout of `poll` of the Kafka consumers reading the topics into the cache.
  */
 final case class HeadCacheConfig(
   timeout: FiniteDuration = 1.second,
   expiry: FiniteDuration = 10.minutes,
   removeInterval: FiniteDuration = 100.millis,
   partition: HeadCacheConfig.Partition = HeadCacheConfig.Partition.default,
+  pollTimeout: FiniteDuration = 10.millis,
 )
 
 object HeadCacheConfig {
