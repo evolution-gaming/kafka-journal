@@ -67,7 +67,8 @@ private[journal] object ShardedHeadCache {
   ): Resource[F, HeadCache[F]] = {
     make(
       eventual = Eventual(eventualJournal),
-      consumer = (groupId: String) => ShardedTopicCache.Consumer.make[F](kafkaConsumerOf, consumerConfig, groupId),
+      consumer = (groupId: String) =>
+        ShardedTopicCache.Consumer.make[F](kafkaConsumerOf, consumerConfig, groupId, headCacheConfig.pollTimeout),
       transport = transport,
       config = config,
       headCacheConfig = headCacheConfig,

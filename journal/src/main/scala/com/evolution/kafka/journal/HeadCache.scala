@@ -112,7 +112,7 @@ object HeadCache {
       result <- HeadCache.make(
         Eventual(eventualJournal),
         log,
-        TopicCache.Consumer.make[F](consumerConfig),
+        TopicCache.Consumer.make[F](consumerConfig, config.pollTimeout),
         metrics,
         config,
       )
