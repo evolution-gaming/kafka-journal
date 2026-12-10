@@ -57,4 +57,19 @@ class ReplicatorConfigSpec extends AnyFunSuite with Matchers {
       .at("evolutiongaming.kafka-journal.replicator")
       .load[ReplicatorConfig] shouldEqual expected.pure[ConfigReader.Result]
   }
+
+  test("fail on invalid cassandra config rather than use the default one") {
+    val config = ConfigFactory.parseString(
+      """
+        |cassandra.client {
+        |  contact-points = ["127.0.0.1"]
+        |  query.consistency = "LOCAL_QUORUM"
+        |}
+        |""".stripMargin,
+    )
+    val result = ConfigSource.fromConfig(config).load[ReplicatorConfig]
+    result.left.map { _.prettyPrint() }.left.exists { error =>
+      error.contains("keys of the Java driver 3 format: contact-points, query")
+    } shouldEqual true
+  }
 }

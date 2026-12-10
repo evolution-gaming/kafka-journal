@@ -4,6 +4,7 @@ import cats.effect.*
 import cats.effect.unsafe.{IORuntime, IORuntimeConfig}
 import cats.syntax.all.*
 import com.evolution.kafka.journal.*
+import com.evolution.kafka.journal.eventual.cassandra.CassandraCluster
 import com.evolution.kafka.journal.pekko.OriginExtension
 import com.evolution.kafka.journal.util.CatsHelper.*
 import com.evolution.kafka.journal.util.PureConfigHelper.*
@@ -11,7 +12,6 @@ import com.evolutiongaming.catshelper.*
 import com.evolutiongaming.catshelper.CatsHelper.*
 import com.evolutiongaming.retry.Retry.implicits.*
 import com.evolutiongaming.retry.{OnError, Retry, Strategy}
-import com.evolutiongaming.scassandra.CassandraClusterOf
 import com.typesafe.config.Config
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.persistence.journal.AsyncWriteJournal
@@ -162,10 +162,14 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
       .pure[Resource[IO, *]]
   }
 
-  def cassandraClusterOf: Resource[IO, CassandraClusterOf[IO]] = {
-    CassandraClusterOf
-      .of[IO]
-      .toResource
+  /**
+   * Creates the Cassandra cluster used by the journal.
+   *
+   * Override it to customize the Cassandra session, i.e. use [[CassandraCluster.make]] with a
+   * session builder to register request trackers, metrics, listeners or codecs.
+   */
+  def cassandraCluster(config: KafkaJournalConfig): Resource[IO, CassandraCluster[IO]] = {
+    CassandraCluster.make[IO](config.cassandra.client, config.cassandra.retries)
   }
 
   /**
@@ -236,7 +240,7 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
           appendMetadataOf <- appendMetadataOf
           metrics <- metrics
           batching <- batching(config)
-          cassandraClusterOf <- cassandraClusterOf
+          cassandraCluster <- cassandraCluster(config)
           jsonCodec <- jsonCodec(config).toResource
           pair <- adapterOfWithJournals(
             toKey = toKey,
@@ -248,7 +252,7 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
             appendMetadataOf = appendMetadataOf,
             batching = batching,
             log = log,
-            cassandraClusterOf = cassandraClusterOf,
+            cassandraCluster = cassandraCluster,
           )(logOf = logOf, randomIdOf = randomId, measureDuration = measureDuration, jsonCodec = jsonCodec)
         } yield pair
         val strategy = Strategy
@@ -295,7 +299,7 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
     appendMetadataOf: AppendMetadataOf[IO],
     batching: Batching[IO],
     log: Log[IO],
-    cassandraClusterOf: CassandraClusterOf[IO],
+    cassandraCluster: CassandraCluster[IO],
   )(implicit
     logOf: LogOf[IO],
     randomIdOf: RandomIdOf[IO],
@@ -313,7 +317,7 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
       log = log,
       batching = batching,
       appendMetadataOf = appendMetadataOf,
-      cassandraClusterOf = cassandraClusterOf,
+      cassandraCluster = cassandraCluster,
       headCacheOf = (kafkaConsumerOf: KafkaConsumerOf[IO], metrics: Option[HeadCacheMetrics[IO]]) =>
         headCacheOf(kafkaConsumerOf, metrics),
     )
@@ -329,7 +333,7 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
     appendMetadataOf: AppendMetadataOf[IO],
     batching: Batching[IO],
     log: Log[IO],
-    cassandraClusterOf: CassandraClusterOf[IO],
+    cassandraCluster: CassandraCluster[IO],
   )(implicit
     logOf: LogOf[IO],
     randomIdOf: RandomIdOf[IO],
@@ -347,7 +351,7 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
       appendMetadataOf = appendMetadataOf,
       batching = batching,
       log = log,
-      cassandraClusterOf = cassandraClusterOf,
+      cassandraCluster = cassandraCluster,
     ).map { case (adapter, _) => adapter }
   }
 

@@ -2,12 +2,12 @@ package com.evolution.kafka.journal.replicator
 
 import cats.data.NonEmptyList as Nel
 import cats.syntax.all.*
-import com.datastax.driver.core.ConsistencyLevel
 import com.evolution.kafka.journal.eventual.cassandra.EventualCassandraConfig
 import com.evolution.kafka.journal.util.PureConfigHelper.*
 import com.evolution.kafka.journal.{FromConfigReaderResult, KafkaConfig}
-import com.evolutiongaming.scassandra.{CassandraConfig, QueryConfig}
+import com.evolution.scassandra.CassandraConfig
 import com.typesafe.config.Config
+import com.typesafe.config.ConfigFactory
 import pureconfig.{ConfigCursor, ConfigReader, ConfigSource}
 
 import scala.concurrent.duration.*
@@ -18,10 +18,7 @@ final case class ReplicatorConfig(
   cacheExpireAfter: FiniteDuration = 1.minute,
   kafka: KafkaConfig = ReplicatorConfig.defaultKafkaConfig,
   cassandra: EventualCassandraConfig = EventualCassandraConfig(
-    client = CassandraConfig(
-      name = "replicator",
-      query = QueryConfig(consistency = ConsistencyLevel.LOCAL_QUORUM, defaultIdempotence = true),
-    ),
+    client = ReplicatorConfig.DefaultCassandraClient,
   ),
   pollTimeout: FiniteDuration = 10.millis,
   excludeTopics: List[String] = List.empty,
@@ -30,6 +27,16 @@ final case class ReplicatorConfig(
 )
 
 object ReplicatorConfig {
+
+  /**
+   * The defaults of the replicator, same as in its `reference.conf`, see
+   * [[EventualCassandraConfig.CommonClientDefaults]]
+   */
+  lazy val DefaultCassandraClient: CassandraConfig = CassandraConfig(
+    ConfigFactory
+      .parseString("""basic.session-name = "replicator"""")
+      .withFallback(EventualCassandraConfig.CommonClientDefaults),
+  )
 
   private val defaultKafkaConfig: KafkaConfig = {
     val config = KafkaConfig("replicator")
@@ -47,9 +54,15 @@ object ReplicatorConfig {
 
   implicit val configReaderReplicatorConfig: ConfigReader[ReplicatorConfig] = { (cursor: ConfigCursor) =>
     {
-      cursor
-        .asObjectCursor
-        .map { cursor => fromConfig(cursor.objValue.toConfig, default) }
+      for {
+        cursor <- cursor.asObjectCursor
+        cassandra <- cursor.atKeyOrUndefined("cassandra") match {
+          case cursor if cursor.isUndefined => default.cassandra.asRight
+          case cursor => ConfigReader[EventualCassandraConfig].from(cursor)
+        }
+      } yield {
+        fromConfig(cursor.objValue.toConfig, default).copy(cassandra = cassandra)
+      }
     }
   }
 

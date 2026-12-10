@@ -65,7 +65,8 @@ lazy val commonSettings = Seq(
   ),
   autoAPIMappings := true,
   versionScheme := Some("early-semver"),
-  versionPolicyIntention := Compatibility.BinaryCompatible,
+  // TODO: set back to `Compatibility.BinaryCompatible` after the release with the Java driver 4
+  versionPolicyIntention := Compatibility.None,
   packageOptions := {
     Seq(
       ManifestAttributes(
@@ -287,7 +288,7 @@ lazy val cassandra = project
     ),
     libraryDependencies ++= crossSettings(
       scalaVersion = scalaVersion.value,
-      if2 = Seq(),
+      if2 = Seq(Pureconfig.Scala2.Generic),
       if3 = Seq(Pureconfig.Scala3.Generic),
     ),
   )
