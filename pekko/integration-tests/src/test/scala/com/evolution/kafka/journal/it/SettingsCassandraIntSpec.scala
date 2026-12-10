@@ -2,11 +2,18 @@ package com.evolution.kafka.journal.it
 
 import cats.effect.*
 import cats.implicits.*
+import com.datastax.oss.driver.api.core.config.DriverExecutionProfile
+import com.datastax.oss.driver.api.core.metadata.Node
+import com.datastax.oss.driver.api.core.session.Request
+import com.datastax.oss.driver.api.core.tracker.RequestTracker
+import com.datastax.oss.driver.api.core.{CqlSession, CqlSessionBuilder}
 import com.evolution.kafka.journal.IOSuite.*
 import com.evolution.kafka.journal.cassandra.{CassandraConsistencyConfig, SettingsCassandra}
 import com.evolution.kafka.journal.eventual.cassandra.*
 import com.evolution.kafka.journal.{Setting, Settings}
 import org.scalatest.wordspec.AsyncWordSpec
+
+import java.util.concurrent.atomic.AtomicLong
 
 class SettingsCassandraIntSpec extends AsyncWordSpec with JournalSuite {
   import IntegrationTestInstances.*
@@ -21,11 +28,35 @@ class SettingsCassandraIntSpec extends AsyncWordSpec with JournalSuite {
     } yield settings
   }
 
+  // counts the requests using a tracker registered with the session builder
+  private val requests = new AtomicLong
+
+  private def builder: IO[CqlSessionBuilder] = {
+    IO.delay {
+      CqlSession
+        .builder()
+        .addRequestTracker(new RequestTracker {
+          override def onSuccess(
+            request: Request,
+            latencyNanos: Long,
+            executionProfile: DriverExecutionProfile,
+            node: Node,
+            requestLogPrefix: String,
+          ): Unit = {
+            val _ = requests.incrementAndGet()
+          }
+          override def close(): Unit = {}
+        })
+    }
+  }
+
   private def resources: ResourceIO[Settings[IO]] = {
     for {
+      builder <- builder.toResource
       cassandraCluster <- CassandraCluster.make[IO](
         config.eventualCassandra.client,
         config.eventualCassandra.retries,
+        builder,
       )
       cassandraSession <- cassandraCluster.session
       settings <- setupSchemaAndMakeSettings(cassandraCluster, cassandraSession).toResource
@@ -97,6 +128,9 @@ class SettingsCassandraIntSpec extends AsyncWordSpec with JournalSuite {
 
           // clean up the database
           _ <- remove(setting.key)
+
+          a <- IO.delay { requests.get() }
+          _ = a should be > 0L
         } yield {}
       }
     } yield {

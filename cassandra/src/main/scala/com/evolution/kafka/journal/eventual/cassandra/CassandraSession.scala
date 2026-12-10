@@ -3,7 +3,14 @@ package com.evolution.kafka.journal.eventual.cassandra
 import cats.Parallel
 import cats.effect.{Async, Concurrent, Resource}
 import cats.syntax.all.*
-import com.datastax.oss.driver.api.core.cql.{PreparedStatement, Row, SimpleStatement, Statement}
+import com.datastax.oss.driver.api.core.cql.{
+  BatchStatement,
+  BoundStatement,
+  PreparedStatement,
+  Row,
+  SimpleStatement,
+  Statement,
+}
 import com.evolution.kafka.journal.JournalError
 import com.evolution.kafka.journal.util.StreamHelper.*
 import com.evolution.scache.Cache
@@ -11,6 +18,8 @@ import com.evolution.scassandra
 import com.evolution.scassandra.syntax.*
 import com.evolutiongaming.catshelper.{MonadThrowable, Runtime}
 import com.evolutiongaming.sstream.Stream
+
+import scala.jdk.CollectionConverters.*
 
 trait CassandraSession[F[_]] {
 
@@ -63,6 +72,24 @@ object CassandraSession {
     apply[F](session)
       .enhanceError
       .cachePrepared
+  }
+
+  /**
+   * Describes the statement by its query for the error messages.
+   *
+   * The values bound to the statement are never included, as these might be sensitive: a prepared
+   * query has placeholders only, and the values of a simple statement are kept apart from its
+   * query.
+   */
+  private[cassandra] def describe(statement: Statement[?]): String = {
+    statement match {
+      case statement: SimpleStatement => statement.getQuery
+      case statement: BoundStatement => statement.getPreparedStatement.getQuery
+      case statement: BatchStatement =>
+        val queries = statement.asScala.map { statement => describe(statement) }.toList.distinct
+        s"${ statement.getBatchType } batch of ${ statement.size } statements: ${ queries.mkString("; ") }"
+      case statement => statement.getClass.getName
+    }
   }
 
   implicit class CassandraSessionOps[F[_]](val self: CassandraSession[F]) extends AnyVal {
@@ -129,7 +156,9 @@ object CassandraSession {
         def execute(statement: Statement[?]): Stream[F, Row] = {
           self
             .execute(statement)
-            .handleErrorWith { (a: Throwable) => error[Row](s"execute statement: $statement", a).toStream }
+            .handleErrorWith { (a: Throwable) =>
+              error[Row](s"execute statement: ${ describe(statement) }", a).toStream
+            }
         }
 
         def unsafe: scassandra.CassandraSession[F] = self.unsafe

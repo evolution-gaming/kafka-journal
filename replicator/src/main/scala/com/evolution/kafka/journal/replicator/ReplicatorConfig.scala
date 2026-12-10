@@ -6,8 +6,8 @@ import com.evolution.kafka.journal.eventual.cassandra.EventualCassandraConfig
 import com.evolution.kafka.journal.util.PureConfigHelper.*
 import com.evolution.kafka.journal.{FromConfigReaderResult, KafkaConfig}
 import com.evolution.scassandra.CassandraConfig
-import com.typesafe.config.ConfigFactory
 import com.typesafe.config.Config
+import com.typesafe.config.ConfigFactory
 import pureconfig.{ConfigCursor, ConfigReader, ConfigSource}
 
 import scala.concurrent.duration.*
@@ -29,17 +29,13 @@ final case class ReplicatorConfig(
 object ReplicatorConfig {
 
   /**
-   * Configuration of the Java driver 4, equivalent of the defaults used with the Java driver 3:
-   * `LOCAL_QUORUM` consistency and idempotent statements
+   * The defaults of the replicator, same as in its `reference.conf`, see
+   * [[EventualCassandraConfig.CommonClientDefaults]]
    */
   lazy val DefaultCassandraClient: CassandraConfig = CassandraConfig(
-    ConfigFactory.parseString(
-      """
-        |basic.session-name = "replicator"
-        |basic.request.consistency = LOCAL_QUORUM
-        |basic.request.default-idempotence = true
-        |""".stripMargin,
-    ),
+    ConfigFactory
+      .parseString("""basic.session-name = "replicator"""")
+      .withFallback(EventualCassandraConfig.CommonClientDefaults),
   )
 
   private val defaultKafkaConfig: KafkaConfig = {
@@ -58,9 +54,15 @@ object ReplicatorConfig {
 
   implicit val configReaderReplicatorConfig: ConfigReader[ReplicatorConfig] = { (cursor: ConfigCursor) =>
     {
-      cursor
-        .asObjectCursor
-        .map { cursor => fromConfig(cursor.objValue.toConfig, default) }
+      for {
+        cursor <- cursor.asObjectCursor
+        cassandra <- cursor.atKeyOrUndefined("cassandra") match {
+          case cursor if cursor.isUndefined => default.cassandra.asRight
+          case cursor => ConfigReader[EventualCassandraConfig].from(cursor)
+        }
+      } yield {
+        fromConfig(cursor.objValue.toConfig, default).copy(cassandra = cassandra)
+      }
     }
   }
 

@@ -39,9 +39,7 @@ trait Replicator[F[_]] {
 
 object Replicator {
 
-  def make[
-    F[_]: Async: Parallel: FromTry: ToTry: Fail: LogOf: KafkaConsumerOf: MeasureDuration: JsonCodec,
-  ](
+  def make[F[_]: Async: Parallel: FromTry: ToTry: Fail: LogOf: KafkaConsumerOf: MeasureDuration: JsonCodec](
     config: ReplicatorConfig,
     hostName: Option[HostName],
     metrics: Option[Metrics[F]] = None,

@@ -10,8 +10,8 @@ import com.evolution.kafka.journal.Journal.DataIntegrityConfig
 import com.evolution.kafka.journal.cassandra.KeyspaceConfig
 import com.evolution.kafka.journal.eventual.cassandra.*
 import com.evolution.kafka.journal.util.Fail
-import com.evolutiongaming.catshelper.*
 import com.evolution.scassandra.CassandraConfig
+import com.evolutiongaming.catshelper.*
 import com.evolutiongaming.skafka.CommonConfig
 import com.evolutiongaming.skafka.consumer.ConsumerConfig
 import com.evolutiongaming.skafka.producer.{Acks, ProducerConfig}
@@ -46,9 +46,7 @@ object ReadEventsApp extends IOApp {
 
   }
 
-  private def runF[
-    F[_]: Async: Parallel: LogOf: MeasureDuration: FromTry: ToTry: FromAttempt: FromJsResult: Fail,
-  ](
+  private def runF[F[_]: Async: Parallel: LogOf: MeasureDuration: FromTry: ToTry: FromAttempt: FromJsResult: Fail](
     log: Log[F],
   ): F[Unit] = {
     implicit val kafkaConsumerOf: KafkaConsumerOf[F] = KafkaConsumerOf[F]()

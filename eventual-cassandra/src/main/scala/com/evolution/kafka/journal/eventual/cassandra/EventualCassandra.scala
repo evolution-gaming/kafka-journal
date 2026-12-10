@@ -31,7 +31,10 @@ import com.evolutiongaming.sstream.Stream
 object EventualCassandra {
 
   /**
-   * Creates [[EventualJournal]] instance for a given Cassandra cluster factory.
+   * Creates [[EventualJournal]] instance with a Cassandra cluster created from the configuration.
+   *
+   * Only the configuration of the Cassandra client is customizable here, use the overload with
+   * [[CassandraCluster]] to customize the cluster, i.e. to register request trackers or metrics.
    *
    * Underlying schema is automatically created or migrated if required.
    */
@@ -40,6 +43,29 @@ object EventualCassandra {
     origin: Option[Origin],
     metrics: Option[EventualJournal.Metrics[F]],
     dataIntegrity: DataIntegrityConfig,
+  ): Resource[F, EventualJournal[F]] = {
+    for {
+      cassandraCluster <- CassandraCluster.make[F](config.client, config.retries)
+      journal <- make(config, origin, metrics, dataIntegrity, cassandraCluster)
+    } yield journal
+  }
+
+  /**
+   * Creates [[EventualJournal]] instance for a given Cassandra cluster.
+   *
+   * Underlying schema is automatically created or migrated if required.
+   *
+   * @param config
+   *   `client` and `retries` are not used, as the cluster is already created
+   * @param cassandraCluster
+   *   cluster to use, i.e. created with [[CassandraCluster.make]], it is not closed by the journal
+   */
+  def make[F[_]: Async: Parallel: ToTry: LogOf: MeasureDuration: JsonCodec.Decode](
+    config: EventualCassandraConfig,
+    origin: Option[Origin],
+    metrics: Option[EventualJournal.Metrics[F]],
+    dataIntegrity: DataIntegrityConfig,
+    cassandraCluster: CassandraCluster[F],
   ): Resource[F, EventualJournal[F]] = {
 
     def journal(implicit
@@ -50,7 +76,6 @@ object EventualCassandra {
     }
 
     for {
-      cassandraCluster <- CassandraCluster.make[F](config.client, config.retries)
       cassandraSession <- cassandraCluster.session
       journal <- journal(cassandraCluster, cassandraSession).toResource
     } yield journal
