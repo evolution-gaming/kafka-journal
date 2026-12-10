@@ -10,6 +10,7 @@ import com.typesafe.config.ConfigFactory
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.{CompletableFuture, CompletionStage}
 import scala.util.control.NoStackTrace
 
@@ -62,10 +63,12 @@ object CassandraClusterSpec {
 
   final class TestBuilder(error: Throwable) extends CqlSessionBuilder {
 
-    @volatile var loader: Option[DriverConfigLoader] = None
+    private val loaderRef = new AtomicReference(Option.empty[DriverConfigLoader])
+
+    def loader: Option[DriverConfigLoader] = loaderRef.get()
 
     override def withConfigLoader(configLoader: DriverConfigLoader): CqlSessionBuilder = {
-      loader = Option(configLoader)
+      loaderRef.set(Option(configLoader))
       super.withConfigLoader(configLoader)
     }
 

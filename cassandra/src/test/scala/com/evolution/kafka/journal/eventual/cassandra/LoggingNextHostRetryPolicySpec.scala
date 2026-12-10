@@ -8,13 +8,18 @@ import com.datastax.oss.driver.api.core.{ConsistencyLevel, DriverTimeoutExceptio
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+
 class LoggingNextHostRetryPolicySpec extends AnyFunSuite with Matchers {
 
   private val statement = SimpleStatement.newInstance("SELECT secret FROM table WHERE id = ?", "secret-id")
 
   private final class Fixture(decision: RetryDecision) {
-    var logs: List[String] = List.empty
-    var closed: Boolean = false
+    private val logsRef = new AtomicReference(List.empty[String])
+    private val closedRef = new AtomicBoolean(false)
+
+    def logs: List[String] = logsRef.get()
+    def closed: Boolean = closedRef.get()
 
     val policy = new LoggingNextHostRetryPolicy(
       new RetryPolicy {
@@ -43,9 +48,9 @@ class LoggingNextHostRetryPolicySpec extends AnyFunSuite with Matchers {
         ): RetryDecision = decision
         def onRequestAborted(request: Request, error: Throwable, retryCount: Int): RetryDecision = decision
         def onErrorResponse(request: Request, error: CoordinatorException, retryCount: Int): RetryDecision = decision
-        def close(): Unit = closed = true
+        def close(): Unit = closedRef.set(true)
       },
-      log => logs = logs :+ log,
+      log => { val _ = logsRef.updateAndGet(logs => logs :+ log) },
     )
   }
 
