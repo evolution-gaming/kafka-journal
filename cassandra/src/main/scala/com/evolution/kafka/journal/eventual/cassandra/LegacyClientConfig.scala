@@ -11,8 +11,8 @@ import com.evolution.scassandra.CassandraConfig
 private[journal] object LegacyClientConfig {
 
   /**
-   * Top level keys of the configuration of scassandra for the Java driver 3, none of these is a
-   * key of the configuration of the Java driver 4, which has `basic`, `advanced` and `profiles`
+   * Top level keys of the configuration of scassandra for the Java driver 3, none of these is a key
+   * of the configuration of the Java driver 4, which has `basic`, `advanced` and `profiles`
    */
   val Keys: List[String] = List(
     "name",
