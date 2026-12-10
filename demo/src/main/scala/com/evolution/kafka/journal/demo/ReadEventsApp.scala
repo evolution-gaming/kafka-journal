@@ -90,7 +90,7 @@ object ReadEventsApp extends IOApp {
         none,
         DataIntegrityConfig.Default,
       )
-      headCache <- HeadCache.make[F](consumerConfig, eventualJournal, none)
+      headCache <- HeadCache.make[F](consumerConfig, eventualJournal, none, HeadCacheConfig.default)
       producer <- Journals.Producer.make[F](producerConfig)
     } yield {
       val origin = Origin("ReadEventsApp")

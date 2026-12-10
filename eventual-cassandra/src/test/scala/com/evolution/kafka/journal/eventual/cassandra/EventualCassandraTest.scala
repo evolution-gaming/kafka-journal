@@ -6,8 +6,8 @@ import cats.effect.Concurrent
 import cats.syntax.all.*
 import com.evolution.kafka.journal.*
 import com.evolution.kafka.journal.Journal.DataIntegrityConfig
-import com.evolution.kafka.journal.eventual.EventualPayloadAndType
 import com.evolution.kafka.journal.eventual.cassandra.JournalStatements.JournalRecord
+import com.evolution.kafka.journal.eventual.{EventualJournal, EventualPayloadAndType}
 import com.evolution.kafka.journal.util.ConcurrentOf
 import com.evolution.kafka.journal.util.SkafkaHelper.*
 import com.evolution.kafka.journal.util.StreamHelper.*
@@ -21,6 +21,7 @@ import org.scalatest.matchers.should.Matchers
 import play.api.libs.json.Json
 
 import java.time.Instant
+import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration.*
 import scala.util.{Failure, Try}
 
@@ -219,6 +220,8 @@ class EventualCassandraTest extends AnyFunSuite with Matchers {
       val key = Key(id = "id", topic = topic0)
       val segment = segmentOf.metaJournal(key)
       val record1 = record.copy(event = record.event.copy(timestamp = timestamp1))
+      val violations = ListBuffer.empty[Violation]
+      val journal = EventualCassandra(statements, config, violationsMetrics(violations))
 
       val stateT = for {
         records <- journal.read(key, seqNr).toList
@@ -230,6 +233,7 @@ class EventualCassandraTest extends AnyFunSuite with Matchers {
       } yield {}
 
       stateT.run(State.empty) should matchPattern { case Failure(_: JournalError) => }
+      violations.toList shouldEqual List((topic0, EventualJournal.DataIntegrityViolation.SeqNrDuplicateEnforced))
     }
 
     test(s"ids, $suffix") {
@@ -258,14 +262,15 @@ class EventualCassandraTest extends AnyFunSuite with Matchers {
         .map { case (_, a) => a } shouldEqual ().pure[Try]
     }
 
-    test(s"read only events that corelate with meta, $suffix") {
+    test(s"read only events that correlate with meta, $suffix") {
       val seqNr = SeqNr.min
       val key = Key(id = "id", topic = topic0)
       val segment = segmentOf.metaJournal(key)
       val actual = RecordId.unsafe
       val legacy = RecordId.unsafe
 
-      val stateT = journal.read(key, seqNr).toList
+      val violations = ListBuffer.empty[Violation]
+      val stateT = EventualCassandra(statements, config, violationsMetrics(violations)).read(key, seqNr).toList
 
       val record1 = eventRecordOf(seqNr, partitionOffset).copy(
         event = record.event.copy(origin = Origin("legacy").some),
@@ -295,15 +300,17 @@ class EventualCassandraTest extends AnyFunSuite with Matchers {
       )
 
       stateT.run(initial).map { case (_, events) => events } shouldEqual List(record2.event).pure[Try]
+      violations.toList shouldEqual List((topic0, EventualJournal.DataIntegrityViolation.PurgedMetaEnforced))
     }
 
-    test(s"read events with duplicated seqNr if only one 'branch' correlate with meta, $suffix") {
+    test(s"read events with duplicated seqNr if only one 'branch' correlates with meta, $suffix") {
       val seqNr = SeqNr.min
       val key = Key(id = "id", topic = topic0)
       val segment = segmentOf.metaJournal(key)
       val recordId = RecordId.unsafe
 
-      val stateT = journal.read(key, seqNr).toList
+      val violations = ListBuffer.empty[Violation]
+      val stateT = EventualCassandra(statements, config, violationsMetrics(violations)).read(key, seqNr).toList
 
       val record1 = eventRecordOf(seqNr, partitionOffset).copy(
         event = record.event.copy(origin = Origin("legacy").some),
@@ -332,33 +339,57 @@ class EventualCassandraTest extends AnyFunSuite with Matchers {
       )
 
       stateT.run(initial).map { case (_, events) => events } shouldEqual List(record2.event).pure[Try]
+      violations.toList shouldEqual List((topic0, EventualJournal.DataIntegrityViolation.OrphanEnforced))
     }
   }
 }
 
 object EventualCassandraTest {
 
-  val insertRecords: JournalStatements.InsertRecords[StateT] = {
-    (key: Key, segment: SegmentNr, records: Nel[JournalRecord]) =>
-      {
-        StateT.unit { state =>
-          val k = (key, segment)
-          val entries = state
-            .journal
-            .getOrElse(k, Map.empty)
+  type Violation = (Topic, EventualJournal.DataIntegrityViolation)
 
-          val entries1 = records.foldLeft(entries) { (entries, record) =>
-            entries.updated((record.event.seqNr, record.event.timestamp), record)
-          }
+  /**
+   * Records reported data integrity violations, ignores everything else
+   */
+  def violationsMetrics(violations: ListBuffer[Violation]): EventualJournal.Metrics[StateT] = {
+    val unit = ().pure[StateT]
+    new EventualJournal.Metrics[StateT] with EventualJournal.Metrics.DataIntegrityViolations[StateT] {
+      def offset(topic: Topic, latency: FiniteDuration): StateT[Unit] = unit
+      def read(topic: Topic, latency: FiniteDuration): StateT[Unit] = unit
+      def read(topic: Topic): StateT[Unit] = unit
+      def pointer(topic: Topic, latency: FiniteDuration): StateT[Unit] = unit
+      def ids(topic: Topic, latency: FiniteDuration): StateT[Unit] = unit
+      def dataIntegrityViolation(
+        topic: Topic,
+        violation: EventualJournal.DataIntegrityViolation,
+      ): StateT[Unit] = StateT.unit { state =>
+        violations += ((topic, violation))
+        state
+      }
+    }
+  }
 
-          val journal1 = state.journal.updated(k, entries1)
-          state.copy(journal = journal1)
+  val insertRecords: JournalStatements.InsertRecords[StateT] = new JournalStatements.InsertRecords[StateT] {
+
+    def apply(key: Key, segment: SegmentNr, records: Nel[JournalRecord]): StateT[Unit] =
+      StateT.unit { state =>
+        val k = (key, segment)
+        val entries = state
+          .journal
+          .getOrElse(k, Map.empty)
+
+        val entries1 = records.foldLeft(entries) { (entries, record) =>
+          entries.updated((record.event.seqNr, record.event.timestamp), record)
         }
+
+        val journal1 = state.journal.updated(k, entries1)
+        state.copy(journal = journal1)
       }
   }
 
-  val deleteRecords: JournalStatements.DeleteTo[StateT] = { (key: Key, segment: SegmentNr, seqNr: SeqNr) =>
-    {
+  val deleteRecords: JournalStatements.DeleteTo[StateT] = new JournalStatements.DeleteTo[StateT] {
+
+    def apply(key: Key, segment: SegmentNr, seqNr: SeqNr): StateT[Unit] = {
       StateT.unit { state =>
         val k = (key, segment)
         val journal = state.journal
@@ -371,67 +402,72 @@ object EventualCassandraTest {
     }
   }
 
-  val insertMetaJournal: MetaJournalStatements.Insert[StateT] = {
-    (
+  val insertMetaJournal: MetaJournalStatements.Insert[StateT] = new MetaJournalStatements.Insert[StateT] {
+
+    def apply(
       key: Key,
       segment: SegmentNr,
       created: Instant,
       updated: Instant,
       head: JournalHead,
       origin: Option[Origin],
-    ) =>
-      {
-        StateT.unit { state =>
-          val entry = MetaJournalEntry(
-            journalHead = JournalHead(
-              partitionOffset = head.partitionOffset,
-              segmentSize = head.segmentSize,
-              seqNr = head.seqNr,
-              deleteTo = head.deleteTo,
-            ),
-            created = created,
-            updated = updated,
-            origin = origin,
-          )
-          val entries = state
-            .metaJournal
-            .getOrElse((key.topic, segment), Map.empty)
-            .updated(key.id, entry)
-          state.copy(metaJournal = state.metaJournal.updated((key.topic, segment), entries))
-        }
-      }
-  }
-
-  val selectJournalHead0: MetaJournalStatements.SelectJournalHead[StateT] = { (key: Key, segment: SegmentNr) =>
-    {
-      StateT.success { state =>
-        val head = for {
-          entries <- state.metaJournal.get((key.topic, segment))
-          entry <- entries.get(key.id)
-        } yield {
-          entry.journalHead
-        }
-        (state, head)
+    ): StateT[Unit] = {
+      StateT.unit { state =>
+        val entry = MetaJournalEntry(
+          journalHead = JournalHead(
+            partitionOffset = head.partitionOffset,
+            segmentSize = head.segmentSize,
+            seqNr = head.seqNr,
+            deleteTo = head.deleteTo,
+          ),
+          created = created,
+          updated = updated,
+          origin = origin,
+        )
+        val entries = state
+          .metaJournal
+          .getOrElse((key.topic, segment), Map.empty)
+          .updated(key.id, entry)
+        state.copy(metaJournal = state.metaJournal.updated((key.topic, segment), entries))
       }
     }
   }
 
-  val selectJournalPointer0: MetaJournalStatements.SelectJournalPointer[StateT] = { (key: Key, segment: SegmentNr) =>
-    {
-      StateT.success { state =>
-        val pointer = for {
-          entries <- state.metaJournal.get((key.topic, segment))
-          entry <- entries.get(key.id)
-        } yield {
-          JournalPointer(partitionOffset = entry.journalHead.partitionOffset, seqNr = entry.journalHead.seqNr)
+  val selectJournalHead0: MetaJournalStatements.SelectJournalHead[StateT] =
+    new MetaJournalStatements.SelectJournalHead[StateT] {
+
+      def apply(key: Key, segment: SegmentNr): StateT[Option[JournalHead]] = {
+        StateT.success { state =>
+          val head = for {
+            entries <- state.metaJournal.get((key.topic, segment))
+            entry <- entries.get(key.id)
+          } yield {
+            entry.journalHead
+          }
+          (state, head)
         }
-        (state, pointer)
       }
     }
-  }
 
-  val selectIds0: MetaJournalStatements.SelectIds[StateT] = { (topic, segmentNr) =>
-    {
+  val selectJournalPointer0: MetaJournalStatements.SelectJournalPointer[StateT] =
+    new MetaJournalStatements.SelectJournalPointer[StateT] {
+
+      def apply(key: Key, segment: SegmentNr): StateT[Option[JournalPointer]] = {
+        StateT.success { state =>
+          val pointer = for {
+            entries <- state.metaJournal.get((key.topic, segment))
+            entry <- entries.get(key.id)
+          } yield {
+            JournalPointer(partitionOffset = entry.journalHead.partitionOffset, seqNr = entry.journalHead.seqNr)
+          }
+          (state, pointer)
+        }
+      }
+    }
+
+  val selectIds0: MetaJournalStatements.SelectIds[StateT] = new MetaJournalStatements.SelectIds[StateT] {
+
+    def apply(topic: Topic, segmentNr: SegmentNr): Stream[StateT, String] = {
       Stream.lift {
         StateT.success { state =>
           val ids = state
@@ -445,37 +481,38 @@ object EventualCassandraTest {
     }
   }
 
-  val updateMetaJournal: MetaJournalStatements.Update[StateT] = {
-    (
+  val updateMetaJournal: MetaJournalStatements.Update[StateT] = new MetaJournalStatements.Update[StateT] {
+
+    def apply(
       key: Key,
       segment: SegmentNr,
       partitionOffset: PartitionOffset,
       timestamp: Instant,
       seqNr: SeqNr,
       deleteTo: DeleteTo,
-    ) =>
-      {
-        StateT.unit { state =>
-          state.updateMetaJournal(key, segment) { entry =>
-            entry.copy(
-              journalHead =
-                entry.journalHead.copy(partitionOffset = partitionOffset, seqNr = seqNr, deleteTo = deleteTo.some),
-              updated = timestamp,
-            )
-          }
+    ): StateT[Unit] = {
+      StateT.unit { state =>
+        state.updateMetaJournal(key, segment) { entry =>
+          entry.copy(
+            journalHead =
+              entry.journalHead.copy(partitionOffset = partitionOffset, seqNr = seqNr, deleteTo = deleteTo.some),
+            updated = timestamp,
+          )
         }
       }
+    }
   }
 
-  val updateMetaJournalSeqNr: MetaJournalStatements.UpdateSeqNr[StateT] = {
-    (
-      key: Key,
-      segment: SegmentNr,
-      partitionOffset: PartitionOffset,
-      timestamp: Instant,
-      seqNr: SeqNr,
-    ) =>
-      {
+  val updateMetaJournalSeqNr: MetaJournalStatements.UpdateSeqNr[StateT] =
+    new MetaJournalStatements.UpdateSeqNr[StateT] {
+
+      def apply(
+        key: Key,
+        segment: SegmentNr,
+        partitionOffset: PartitionOffset,
+        timestamp: Instant,
+        seqNr: SeqNr,
+      ): StateT[Unit] = {
         StateT.unit { state =>
           state.updateMetaJournal(key, segment) { entry =>
             entry.copy(
@@ -485,17 +522,18 @@ object EventualCassandraTest {
           }
         }
       }
-  }
+    }
 
-  val updateMetaJournalDeleteTo: MetaJournalStatements.UpdateDeleteTo[StateT] = {
-    (
-      key: Key,
-      segment: SegmentNr,
-      partitionOffset: PartitionOffset,
-      timestamp: Instant,
-      deleteTo: DeleteTo,
-    ) =>
-      {
+  val updateMetaJournalDeleteTo: MetaJournalStatements.UpdateDeleteTo[StateT] =
+    new MetaJournalStatements.UpdateDeleteTo[StateT] {
+
+      def apply(
+        key: Key,
+        segment: SegmentNr,
+        partitionOffset: PartitionOffset,
+        timestamp: Instant,
+        deleteTo: DeleteTo,
+      ): StateT[Unit] = {
         StateT.unit { state =>
           state.updateMetaJournal(key, segment) { entry =>
             entry.copy(
@@ -505,30 +543,31 @@ object EventualCassandraTest {
           }
         }
       }
-  }
+    }
 
-  val insertPointer2: Pointer2Statements.Insert[StateT] = {
-    (
+  val insertPointer2: Pointer2Statements.Insert[StateT] = new Pointer2Statements.Insert[StateT] {
+
+    def apply(
       topic: Topic,
       partition: Partition,
       offset: Offset,
       created: Instant,
       updated: Instant,
-    ) =>
-      {
-        StateT.unit { state =>
-          val entry = PointerEntry(offset = offset, created = created, updated = updated)
-          val entries = state
-            .pointers
-            .getOrElse(topic, Map.empty)
-            .updated(partition, entry)
-          state.copy(pointers = state.pointers.updated(topic, entries))
-        }
+    ): StateT[Unit] = {
+      StateT.unit { state =>
+        val entry = PointerEntry(offset = offset, created = created, updated = updated)
+        val entries = state
+          .pointers
+          .getOrElse(topic, Map.empty)
+          .updated(partition, entry)
+        state.copy(pointers = state.pointers.updated(topic, entries))
       }
+    }
   }
 
-  val selectOffset2: Pointer2Statements.SelectOffset[StateT] = { (topic: Topic, partition: Partition) =>
-    {
+  val selectOffset2: Pointer2Statements.SelectOffset[StateT] = new Pointer2Statements.SelectOffset[StateT] {
+
+    def apply(topic: Topic, partition: Partition): StateT[Option[Offset]] = {
       StateT.success { state =>
         val offset = for {
           pointers <- state.pointers.get(topic)
@@ -541,24 +580,25 @@ object EventualCassandraTest {
     }
   }
 
-  val updatePointer2: Pointer2Statements.Update[StateT] = {
-    (
+  val updatePointer2: Pointer2Statements.Update[StateT] = new Pointer2Statements.Update[StateT] {
+
+    def apply(
       topic: Topic,
       partition: Partition,
       offset: Offset,
       timestamp: Instant,
-    ) =>
-      {
-        StateT.unit { state =>
-          state.updatePointer2(topic, partition) { entry =>
-            entry.copy(offset = offset, updated = timestamp)
-          }
+    ): StateT[Unit] = {
+      StateT.unit { state =>
+        state.updatePointer2(topic, partition) { entry =>
+          entry.copy(offset = offset, updated = timestamp)
         }
       }
+    }
   }
 
-  val selectRecords: JournalStatements.SelectRecords[StateT] = { (key: Key, segment: SegmentNr, range: SeqRange) =>
-    {
+  val selectRecords: JournalStatements.SelectRecords[StateT] = new JournalStatements.SelectRecords[StateT] {
+
+    def apply(key: Key, segment: SegmentNr, range: SeqRange): Stream[StateT, JournalRecord] = {
       val stateT = StateT.success { state =>
         val entries = for {
           journal <- state.journal.get((key, segment)).toList

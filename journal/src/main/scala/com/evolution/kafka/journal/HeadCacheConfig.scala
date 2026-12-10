@@ -20,12 +20,15 @@ import scala.concurrent.duration.*
  *   How often Cassandra is being polled for the information about already replicated records.
  * @param partition
  *   Partition cache configuration as described in [[HeadCacheConfig.Partition]].
+ * @param pollTimeout
+ *   The timeout of `poll` of the Kafka consumers reading the topics into the cache.
  */
 final case class HeadCacheConfig(
   timeout: FiniteDuration = 1.second,
   expiry: FiniteDuration = 10.minutes,
   removeInterval: FiniteDuration = 100.millis,
   partition: HeadCacheConfig.Partition = HeadCacheConfig.Partition.default,
+  pollTimeout: FiniteDuration = 10.millis,
 )
 
 object HeadCacheConfig {
@@ -41,9 +44,12 @@ object HeadCacheConfig {
    * Partition cache configuration.
    *
    * @param maxSize
-   *   Maximum number of journals to store for a single partition, i.e. in [[PartitionCache]]. I.e.
-   *   the total maximum number of journals store in [[TopicCache]] will be equal to
-   *   `[number-of=partitions-in-topic] x [maxSize]`.
+   *   Maximum number of head info entries to store for a single partition in [[PartitionCache]].
+   *   The total number of entries stored in a [[TopicCache]] will not exceed
+   *   `[number-of=partitions-in-topic] x [maxSize]`. When a partition cache exceeds `maxSize`,
+   *   oldest entries will be dropped, making the head cache return `None` for non-present keys and
+   *   for keys added after the drop, until replication catches up to the offset of the most recent
+   *   drop.
    * @param dropUponLimit
    *   Proportion of number of journals to drop from a partition cache if `maxSize` is reached.
    *   Value outside of the range of `0.01` to `1.0` will be ignored. `0.01` means that 1% of

@@ -10,7 +10,7 @@ import com.evolution.kafka.journal.util.PureConfigHelper.*
 import com.evolutiongaming.catshelper.*
 import com.evolutiongaming.catshelper.CatsHelper.*
 import com.evolutiongaming.retry.Retry.implicits.*
-import com.evolutiongaming.retry.{OnError, Strategy}
+import com.evolutiongaming.retry.{OnError, Retry, Strategy}
 import com.typesafe.config.Config
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.persistence.journal.AsyncWriteJournal
@@ -64,18 +64,22 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
   implicit val system: ActorSystem = context.system
   implicit val executor: ExecutionContextExecutor = context.dispatcher
 
-  private val (blocking, blockingShutdown) = IORuntime.createDefaultBlockingExecutionContext("kafka-journal-blocking")
-  private val (scheduler, schedulerShutdown) = IORuntime.createDefaultScheduler("kafka-journal-scheduler")
-  implicit val ioRuntime: IORuntime = IORuntime(
-    compute = executor,
-    blocking = blocking,
-    scheduler = scheduler,
-    shutdown = () => {
-      blockingShutdown()
-      schedulerShutdown()
-    },
-    config = IORuntimeConfig(),
-  )
+  implicit val ioRuntime: IORuntime = createIORuntime()
+
+  protected def createIORuntime(): IORuntime = {
+    val (blocking, blockingShutdown) = IORuntime.createDefaultBlockingExecutionContext("kafka-journal-blocking")
+    val (scheduler, schedulerShutdown) = IORuntime.createDefaultScheduler("kafka-journal-scheduler")
+    IORuntime(
+      compute = executor,
+      blocking = blocking,
+      scheduler = scheduler,
+      shutdown = () => {
+        blockingShutdown()
+        schedulerShutdown()
+      },
+      config = IORuntimeConfig(),
+    )
+  }
   implicit val toFuture: ToFuture[IO] = ToFuture.ioToFuture
   implicit val fromFuture: FromFuture[IO] = FromFuture.lift[IO]
   implicit val fromAttempt: FromAttempt[IO] = FromAttempt.lift[IO]
@@ -157,6 +161,28 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
       .pure[Resource[IO, *]]
   }
 
+  /**
+   * Creates [[HeadCacheOf]] used by the journal when the head cache is enabled.
+   *
+   * Override it to use another head cache implementation, i.e. [[HeadCacheOf#sharded]].
+   *
+   * @param kafkaConsumerOf
+   *   Kafka consumer factory, which reports the consumer metrics.
+   * @param metrics
+   *   Head cache metrics, if enabled.
+   */
+  def headCacheOf(
+    kafkaConsumerOf: KafkaConsumerOf[IO],
+    metrics: Option[HeadCacheMetrics[IO]],
+  )(implicit
+    logOf: LogOf[IO],
+    measureDuration: MeasureDuration[IO],
+    jsonCodec: JsonCodec[IO],
+  ): Resource[IO, HeadCacheOf[IO]] = {
+    implicit val kafkaConsumerOf1: KafkaConsumerOf[IO] = kafkaConsumerOf
+    HeadCacheOf[IO](metrics).pure[Resource[IO, *]]
+  }
+
   def jsonCodec(config: KafkaJournalConfig): IO[JsonCodec[IO]] = {
     val codec: JsonCodec[IO] = config.jsonCodec match {
       case KafkaJournalConfig.JsonCodec.Default => JsonCodec.default
@@ -219,8 +245,8 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
         val strategy = Strategy
           .fibonacci(100.millis)
           .cap(config.startTimeout)
-        val onError: OnError[IO, Throwable] = { (error, status, decision) =>
-          {
+        val onError: OnError[IO, Throwable] = new OnError[IO, Throwable] {
+          def apply(error: Throwable, status: Retry.Status, decision: OnError.Decision): IO[Unit] = {
             decision match {
               case OnError.Decision.Retry(delay) =>
                 log.warn(s"allocate failed, retrying in $delay, error: $error")
@@ -277,6 +303,8 @@ class KafkaJournal(config: Config) extends AsyncWriteJournal { actor =>
       log = log,
       batching = batching,
       appendMetadataOf = appendMetadataOf,
+      headCacheOf = (kafkaConsumerOf: KafkaConsumerOf[IO], metrics: Option[HeadCacheMetrics[IO]]) =>
+        headCacheOf(kafkaConsumerOf, metrics),
     )
   }
 

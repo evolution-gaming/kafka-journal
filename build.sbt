@@ -76,6 +76,8 @@ lazy val commonSettings = Seq(
   versionPolicyIgnored ++= Seq(
     // add libraries here that are known to be binary compatible, like:
 //    "com.evolutiongaming" %% "smetrics",
+    // TODO remove after release
+    "com.fasterxml.jackson.module" %% "jackson-module-scala",
   ),
 )
 
@@ -84,18 +86,10 @@ ThisBuild / mimaBinaryIssueFilters ++= Seq(
 //  ProblemFilters.exclude[IncompatibleMethTypeProblem](
 //    "com.evolution.kafka.journal.replicator.TopicReplicator#ConsumerOf.make",
 //  ),
-  // new method in `ReplicatedJournal.Metrics`: breaks only clients implementing the trait
-  // themselves, rather than using `Metrics.const` or `Metrics.make`
-  ProblemFilters.exclude[ReversedMissingMethodProblem](
-    "com.evolution.kafka.journal.eventual.ReplicatedJournal#Metrics.journalFork",
-  ),
-  // new `excludeTopics` field in `ReplicatorConfig` and `Replicator.Config`
-  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.replicator.ReplicatorConfig.this"),
-  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.replicator.ReplicatorConfig.apply"),
-  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.replicator.ReplicatorConfig.copy"),
-  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.replicator.Replicator#Config.this"),
-  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.replicator.Replicator#Config.apply"),
-  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.replicator.Replicator#Config.copy"),
+  // new `pollTimeout` field in `HeadCacheConfig`
+  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.HeadCacheConfig.this"),
+  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.HeadCacheConfig.apply"),
+  ProblemFilters.exclude[DirectMissingMethodProblem]("com.evolution.kafka.journal.HeadCacheConfig.copy"),
 )
 
 ThisBuild / libraryDependencySchemes ++= Seq(
@@ -104,7 +98,7 @@ ThisBuild / libraryDependencySchemes ++= Seq(
 )
 
 val alias: Seq[sbt.Def.Setting[?]] =
-  addCommandAlias("fmt", "+all scalafmtRepo") ++
+  addCommandAlias("fmt", "scalafmtRepo") ++
     addCommandAlias(
       "check", // check is called with + from the release action
       "all versionPolicyCheck Compile/doc scalafmtCheckRepo",

@@ -1,7 +1,7 @@
 package com.evolution.kafka.journal
 
 import cats.*
-import cats.data.{NonEmptyMap as Nem, NonEmptySet as Nes}
+import cats.data.{NonEmptyMap as Nem, NonEmptySet as Nes, NonEmptyVector}
 import cats.effect.*
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
@@ -107,28 +107,33 @@ private[journal] object TopicCache {
 
       cachesMap = caches.toMap
 
-      remove = caches
-        .foldMapM {
-          case (partition, cache) =>
-            for {
-              offset <- eventual.pointer(topic, partition)
-              result <- offset.foldMapM { offset =>
-                cache
-                  .remove(offset)
-                  .map { diff =>
-                    diff.foldMap { a => Sample(a.value) }
-                  }
+      // skipEmpty: skip the pointer lookup for partitions with nothing to remove and nobody waiting
+      remove = (skipEmpty: Boolean) =>
+        caches
+          .foldMapM {
+            case (partition, cache) =>
+              val removePartition = for {
+                offset <- eventual.pointer(topic, partition)
+                result <- offset.foldMapM { offset =>
+                  cache
+                    .remove(offset)
+                    .map { diff =>
+                      diff.foldMap { a => Sample(a.value) }
+                    }
+                }
+              } yield result
+              if (skipEmpty) cache.isEmpty.ifM(Sample.Empty.pure[F], removePartition)
+              else removePartition
+          }
+          .flatMap { sample =>
+            sample
+              .avg
+              .foldMapM { diff =>
+                metrics.foldMapM { _.storage(topic, diff) }
               }
-            } yield result
-        }
-        .flatMap { sample =>
-          sample
-            .avg
-            .foldMapM { diff =>
-              metrics.foldMapM { _.storage(topic, diff) }
-            }
-        }
-      _ <- remove.toResource
+          }
+      // must not skip empty caches, because the initial pointers define where the consumption starts from
+      _ <- remove(false).toResource
       pointers = caches
         .traverse {
           case (partition, cache) =>
@@ -151,7 +156,7 @@ private[journal] object TopicCache {
               .values
               .parFoldMap1 {
                 case (topicPartition, records) =>
-                  records
+                  NonEmptyVector.of(records.head, records.tail*)
                     .traverse { record =>
                       record
                         .key
@@ -222,7 +227,7 @@ private[journal] object TopicCache {
         .jitter(random)
       _ <- Sleep[F]
         .sleep(config.removeInterval)
-        .productR { remove }
+        .productR { remove(true) }
         .retry(strategy)
         .handleErrorWith { e => log.error(s"remove failed, error: $e", e) }
         .foreverM[Unit]
