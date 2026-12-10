@@ -138,6 +138,107 @@ libraryDependencies += "com.evolution" %% "kafka-journal-replicator" % "5.0.0"
 libraryDependencies += "com.evolution" %% "kafka-journal-eventual-cassandra" % "5.0.0"
 ```
 
+## Migration guide from 11.x to 12.0.0
+
+`12.0.0` moves from the Java driver 3 for Cassandra (`com.evolutiongaming:scassandra`) to the Java driver 4
+(`com.evolution:scassandra-v4`). Both the configuration and the API have changed.
+
+### Configuration
+
+> [!WARNING]
+> `cassandra.client` is now the configuration of the Java driver 4, in the format of its `datastax-java-driver`
+> section. The Java driver 4 ignores the keys of the previous format, so kafka-journal fails on start if it finds
+> them in `client`, rather than connecting with unexpected settings.
+
+Before:
+```hocon
+evolutiongaming.kafka-journal.persistence.journal.cassandra.client {
+  contact-points = ["host1", "host2"]
+  load-balancing.local-dc = "dc1"
+  authentication {
+    username = "user"
+    password = "password"
+  }
+  query.consistency = "LOCAL_QUORUM"
+}
+```
+
+After:
+```hocon
+evolutiongaming.kafka-journal.persistence.journal.cassandra.client {
+  basic {
+    contact-points = ["host1:9042", "host2:9042"]
+    load-balancing-policy.local-datacenter = "dc1"
+    request.consistency = "LOCAL_QUORUM"
+  }
+  advanced.auth-provider {
+    class = PlainTextAuthProvider
+    username = "user"
+    password = "password"
+  }
+}
+```
+
+The most common keys:
+
+| Before | After |
+|---|---|
+| `name` | `basic.session-name` |
+| `contact-points`, `port` | `basic.contact-points`, the port is a part of each contact point |
+| `load-balancing.local-dc` | `basic.load-balancing-policy.local-datacenter`, required if the contact points are set |
+| `query.consistency` | `basic.request.consistency` |
+| `query.fetch-size` | `basic.request.page-size` |
+| `query.default-idempotence` | `basic.request.default-idempotence` |
+| `socket.read-timeout` | `basic.request.timeout`, see the warning below |
+| `authentication` | `advanced.auth-provider` |
+| `reconnection.min-delay`, `reconnection.max-delay` | `advanced.reconnection-policy.base-delay`, `advanced.reconnection-policy.max-delay` |
+| `pooling.local.connections-per-host-max` | `advanced.connection.pool.local.size` |
+| `pooling.local.max-requests-per-connection` | `advanced.connection.max-requests-per-connection` |
+
+See [the translation of all the keys](https://github.com/evolution-gaming/scassandra/blob/master/docs/legacy-config-translation.md)
+in scassandra and [the configuration reference](https://docs.datastax.com/en/developer/java-driver/4.17/manual/core/configuration/reference/)
+of the Java driver 4. The other keys of `cassandra`, e.g. `retries`, are the same as before.
+
+> [!WARNING]
+> **The request timeout has a different meaning.** The read timeout of the Java driver 3, 12 seconds by default,
+> limited a single attempt. `basic.request.timeout` of the Java driver 4 limits **the whole request including
+> its retries**, and is **2 seconds** by default.
+>
+> kafka-journal sets it to 12 seconds in `reference.conf` of the persistence plugins and of the replicator, and
+> in the defaults of `EventualCassandraConfig` and `ReplicatorConfig`. A `client` read from any other path is
+> used as is, with the defaults of the Java driver 4 for the options it does not have: set
+> `basic.request.timeout` there explicitly.
+
+Other differences in the defaults:
+* the connection pool keeps the capacity it had with the Java driver 3, 4 connections per node, but its size is
+  fixed now, and a request is not queued if all the connections of a node are busy, the next node is tried right
+  away. As with the timeout, a `client` read from another path gets the defaults of the Java driver 4: a single
+  connection per node with 1024 concurrent requests;
+* the retry policy of the default profile is set by kafka-journal according to `cassandra.retries`,
+  `advanced.retry-policy` of `client` is overwritten.
+
+### Code
+
+* Types of the Java driver are in `com.datastax.oss.driver.api.core` now, and types of scassandra are in
+  `com.evolution.scassandra`.
+* `CassandraClusterOf` is gone, kafka-journal creates the session itself. `CassandraCluster` is created with:
+  * `CassandraCluster.make(config, retries)`, only the configuration is customizable;
+  * `CassandraCluster.make(config, retries, builder)` with a `CqlSessionBuilder`, to register request trackers,
+    metrics, listeners or codecs;
+  * `CassandraCluster(session)` with a session created by the caller.
+* `KafkaJournal.cassandraClusterOf` is replaced with `KafkaJournal.cassandraCluster(config)`:
+  ```scala
+  override def cassandraCluster(config: KafkaJournalConfig): Resource[IO, CassandraCluster[IO]] = {
+    val builder = CqlSession.builder().addRequestTracker(tracker)
+    CassandraCluster.make[IO](config.cassandra.client, config.cassandra.retries, builder)
+  }
+  ```
+* `KafkaJournal.adapterOf`, `KafkaJournal.adapterOfWithJournals`, `JournalAdapter.makeWithJournals` and
+  `EventualCassandra.make` take `CassandraCluster` rather than `CassandraClusterOf`, `Replicator.make` does not
+  take it anymore.
+* `CassandraSession.apply` has no `retries` parameter, `CassandraSession.execute` takes `Statement[?]`, and
+  `FromGFuture` is not required anymore.
+
 ## Migration guide from 4.3.1 to 5.0.0
 
 In `5.0.0` we adapted Evolution's new organization name and changed packages.
