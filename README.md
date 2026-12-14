@@ -208,6 +208,9 @@ of the Java driver 4. The other keys of `cassandra`, e.g. `retries`, are the sam
 > in the defaults of `EventualCassandraConfig` and `ReplicatorConfig`. A `client` read from any other path is
 > used as is, with the defaults of the Java driver 4 for the options it does not have: set
 > `basic.request.timeout` there explicitly.
+>
+> The only statement with a timeout of its own is the one behind `ReplicatedJournal#topics`: it scans the whole
+> `pointer2` table and has 10 minutes.
 
 Other differences in the defaults:
 * the connection pool keeps the capacity it had with the Java driver 3, 4 connections per node, but its size is

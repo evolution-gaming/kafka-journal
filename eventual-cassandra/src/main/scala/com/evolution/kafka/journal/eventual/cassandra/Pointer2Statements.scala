@@ -13,6 +13,8 @@ import com.evolutiongaming.skafka.{Offset, Partition, Topic}
 
 import java.time.Instant
 import scala.collection.immutable.SortedSet
+import scala.concurrent.duration.*
+import scala.jdk.DurationConverters.*
 
 private[journal] object Pointer2Statements {
 
@@ -34,6 +36,12 @@ private[journal] object Pointer2Statements {
 
   object SelectTopics {
 
+    /**
+     * The query scans the whole table and may take longer than `basic.request.timeout`, which
+     * limits a request including its retries, hence the timeout of its own.
+     */
+    val Timeout: FiniteDuration = 10.minutes
+
     def of[F[_]: Monad: CassandraSession](
       name: TableName,
       consistencyConfig: CassandraConsistencyConfig.Read,
@@ -50,6 +58,7 @@ private[journal] object Pointer2Statements {
               prepared
                 .bind()
                 .setConsistencyLevel(consistencyConfig.value)
+                .setTimeout(Timeout.toJava)
                 .execute
                 .toList
                 .map { records =>
