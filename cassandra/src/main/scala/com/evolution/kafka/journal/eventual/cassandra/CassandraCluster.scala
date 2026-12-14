@@ -35,7 +35,7 @@ object CassandraCluster {
   ): CassandraCluster[F] = new CassandraCluster[F] {
 
     def session: Resource[F, CassandraSession[F]] = {
-      CassandraSession.make[F](underlying).map { session => CassandraSession(session) }
+      CassandraSession.make[F](underlying).map { session => CassandraSession(session, trace = false) }
     }
 
     def metadata: F[CassandraMetadata[F]] = {

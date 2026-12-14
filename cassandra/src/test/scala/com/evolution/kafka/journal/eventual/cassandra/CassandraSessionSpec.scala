@@ -1,8 +1,20 @@
 package com.evolution.kafka.journal.eventual.cassandra
 
-import com.datastax.oss.driver.api.core.cql.{BatchStatement, DefaultBatchType, SimpleStatement}
+import cats.Id
+import com.datastax.oss.driver.api.core.cql.{
+  BatchStatement,
+  DefaultBatchType,
+  PreparedStatement,
+  Row,
+  SimpleStatement,
+  Statement,
+}
+import com.evolution.scassandra
+import com.evolutiongaming.sstream.Stream
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
+
+import java.util.concurrent.atomic.AtomicReference
 
 class CassandraSessionSpec extends AnyFunSuite with Matchers {
 
@@ -22,5 +34,26 @@ class CassandraSessionSpec extends AnyFunSuite with Matchers {
       .build()
     CassandraSession.describe(statement) shouldEqual
       s"LOGGED batch of 3 statements: $insert; DELETE FROM table WHERE id = ?"
+  }
+
+  test("mark the statements as idempotent and set tracing") {
+    for {
+      trace <- List(true, false)
+    } {
+      val executed = new AtomicReference(List.empty[Statement[?]])
+      val underlying = new CassandraSession[Id] {
+        def prepare(query: String): PreparedStatement = sys.error("not expected")
+        def execute(statement: Statement[?]): Stream[Id, Row] = {
+          executed.updateAndGet(statements => statement :: statements)
+          Stream.empty[Id, Row]
+        }
+        def unsafe: scassandra.CassandraSession[Id] = sys.error("not expected")
+      }
+
+      val session = CassandraSession(underlying, trace = trace)
+      session.execute(SimpleStatement.newInstance(insert)).toList shouldEqual List.empty
+      executed.get().map { statement => (statement.isIdempotent, statement.isTracing) } shouldEqual
+        List((java.lang.Boolean.TRUE, trace))
+    }
   }
 }

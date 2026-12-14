@@ -45,10 +45,13 @@ object CassandraSession {
    * Unlike the Java driver 3, the retry policy of the Java driver 4 cannot be set per statement, it
    * is configured in `advanced.retry-policy` of an execution profile instead, see
    * [[CassandraCluster.make]].
+   *
+   * `trace` has no default value on purpose: `CassandraSession(session)` is the summoner above with
+   * the session passed explicitly, which returns the session as is.
    */
   def apply[F[_]](
     session: CassandraSession[F],
-    trace: Boolean = false,
+    trace: Boolean,
   ): CassandraSession[F] = {
     session.configured(trace)
   }
