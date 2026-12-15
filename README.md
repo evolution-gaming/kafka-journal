@@ -213,10 +213,10 @@ of the Java driver 4. The other keys of `cassandra`, e.g. `retries`, are the sam
 > `pointer2` table and has 10 minutes.
 
 Other differences in the defaults:
-* the connection pool keeps the capacity it had with the Java driver 3, 4 connections per node, but its size is
-  fixed now, and a request is not queued if all the connections of a node are busy, the next node is tried right
-  away. As with the timeout, a `client` read from another path gets the defaults of the Java driver 4: a single
-  connection per node with 1024 concurrent requests;
+* the connection pool has a fixed size now, 2 connections per node with 32767 concurrent requests each, while
+  the Java driver 3 kept 1 to 4 connections. A request is not queued if all the connections of a node are busy,
+  the next node is tried right away. As with the timeout, a `client` read from another path gets the defaults of
+  the Java driver 4: a single connection per node with 1024 concurrent requests;
 * the retry policy of the default profile is set by kafka-journal according to `cassandra.retries`,
   `advanced.retry-policy` of `client` is overwritten.
 

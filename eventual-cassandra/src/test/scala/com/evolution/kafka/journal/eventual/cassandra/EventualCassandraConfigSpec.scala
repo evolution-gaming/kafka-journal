@@ -40,7 +40,7 @@ class EventualCassandraConfigSpec extends AnyFunSuite with Matchers {
     profile.getInt(DefaultDriverOption.REQUEST_PAGE_SIZE) shouldEqual 1000
     profile.getBoolean(DefaultDriverOption.REQUEST_DEFAULT_IDEMPOTENCE) shouldEqual true
     profile.getDuration(DefaultDriverOption.REQUEST_TIMEOUT) shouldEqual Duration.ofSeconds(12)
-    profile.getInt(DefaultDriverOption.CONNECTION_POOL_LOCAL_SIZE) shouldEqual 4
+    profile.getInt(DefaultDriverOption.CONNECTION_POOL_LOCAL_SIZE) shouldEqual 2
     profile.getInt(DefaultDriverOption.CONNECTION_MAX_REQUESTS) shouldEqual 32767
     profile.getBoolean(DefaultDriverOption.REQUEST_LOGGER_VALUES) shouldEqual false
   }

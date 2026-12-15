@@ -52,17 +52,15 @@ object EventualCassandraConfig {
    *   - `LOCAL_QUORUM` consistency and idempotent statements;
    *   - request timeout of 12 seconds, which, unlike the read timeout of the Java driver 3, limits
    *     the whole request including its retries;
-   *   - up to 4 connections per node with 32768 concurrent requests each, while the pool of the
-   *     Java driver 4 has a fixed size and allows 32767 requests at most;
-   *   - no bound values in the log: the Java driver 4 logs a query, which got a server side
-   *     warning, with its values by default.
+   *   - 2 connections per node with 32767 concurrent requests each: the pool of the Java driver 4
+   *     has a fixed size, while the Java driver 3 kept 1 to 4 connections.
    */
   private[journal] lazy val CommonClientDefaults: Config = ConfigFactory.parseString(
     """
       |basic.request.timeout = 12 seconds
       |basic.request.consistency = LOCAL_QUORUM
       |basic.request.default-idempotence = true
-      |advanced.connection.pool.local.size = 4
+      |advanced.connection.pool.local.size = 2
       |advanced.connection.max-requests-per-connection = 32767
       |advanced.request-tracker.logs.show-values = false
       |""".stripMargin,
