@@ -1,7 +1,7 @@
 package com.evolution.kafka.journal.eventual.cassandra
 
 import cats.effect.syntax.all.*
-import cats.effect.{Async, Concurrent, Resource, Temporal}
+import cats.effect.{Async, Concurrent, Resource}
 import cats.syntax.all.*
 import cats.{MonadThrow, Parallel}
 import com.evolution.kafka.journal.Journal.DataIntegrityConfig
@@ -11,9 +11,8 @@ import com.evolution.kafka.journal.eventual.cassandra.JournalStatements.JournalR
 import com.evolution.kafka.journal.util.CatsHelper.*
 import com.evolution.kafka.journal.util.StreamHelper.*
 import com.evolution.kafka.journal.{cassandra as _, *}
+import com.evolution.scassandra.TableName
 import com.evolutiongaming.catshelper.{Log, LogOf, MeasureDuration, ToTry}
-import com.evolutiongaming.scassandra.util.FromGFuture
-import com.evolutiongaming.scassandra.{CassandraClusterOf, TableName}
 import com.evolutiongaming.skafka.{Offset, Partition, Topic}
 import com.evolutiongaming.sstream.Stream
 
@@ -32,16 +31,41 @@ import com.evolutiongaming.sstream.Stream
 object EventualCassandra {
 
   /**
-   * Creates [[EventualJournal]] instance for a given Cassandra cluster factory.
+   * Creates [[EventualJournal]] instance with a Cassandra cluster created from the configuration.
+   *
+   * Only the configuration of the Cassandra client is customizable here, use the overload with
+   * [[CassandraCluster]] to customize the cluster, i.e. to register request trackers or metrics.
    *
    * Underlying schema is automatically created or migrated if required.
    */
-  def make[F[_]: Async: Parallel: ToTry: LogOf: FromGFuture: MeasureDuration: JsonCodec.Decode](
+  def make[F[_]: Async: Parallel: ToTry: LogOf: MeasureDuration: JsonCodec.Decode](
     config: EventualCassandraConfig,
     origin: Option[Origin],
     metrics: Option[EventualJournal.Metrics[F]],
-    cassandraClusterOf: CassandraClusterOf[F],
     dataIntegrity: DataIntegrityConfig,
+  ): Resource[F, EventualJournal[F]] = {
+    for {
+      cassandraCluster <- CassandraCluster.make[F](config.client, config.retries)
+      journal <- make(config, origin, metrics, dataIntegrity, cassandraCluster)
+    } yield journal
+  }
+
+  /**
+   * Creates [[EventualJournal]] instance for a given Cassandra cluster.
+   *
+   * Underlying schema is automatically created or migrated if required.
+   *
+   * @param config
+   *   `client` and `retries` are not used, as the cluster is already created
+   * @param cassandraCluster
+   *   cluster to use, i.e. created with [[CassandraCluster.make]], it is not closed by the journal
+   */
+  def make[F[_]: Async: Parallel: ToTry: LogOf: MeasureDuration: JsonCodec.Decode](
+    config: EventualCassandraConfig,
+    origin: Option[Origin],
+    metrics: Option[EventualJournal.Metrics[F]],
+    dataIntegrity: DataIntegrityConfig,
+    cassandraCluster: CassandraCluster[F],
   ): Resource[F, EventualJournal[F]] = {
 
     def journal(implicit
@@ -52,7 +76,6 @@ object EventualCassandra {
     }
 
     for {
-      cassandraCluster <- CassandraCluster.make[F](config.client, cassandraClusterOf, config.retries)
       cassandraSession <- cassandraCluster.session
       journal <- journal(cassandraCluster, cassandraSession).toResource
     } yield journal
@@ -63,7 +86,7 @@ object EventualCassandra {
    *
    * Underlying schema is automatically created or migrated if required.
    */
-  def of[F[_]: Temporal: Parallel: ToTry: LogOf: CassandraCluster: CassandraSession: MeasureDuration: JsonCodec.Decode](
+  def of[F[_]: Async: Parallel: ToTry: LogOf: CassandraCluster: CassandraSession: MeasureDuration: JsonCodec.Decode](
     schemaConfig: SchemaConfig,
     origin: Option[Origin],
     metrics: Option[EventualJournal.Metrics[F]],

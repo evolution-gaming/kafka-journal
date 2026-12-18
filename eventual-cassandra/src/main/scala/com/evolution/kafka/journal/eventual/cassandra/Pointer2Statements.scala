@@ -2,17 +2,19 @@ package com.evolution.kafka.journal.eventual.cassandra
 
 import cats.Monad
 import cats.syntax.all.*
-import com.datastax.driver.core.GettableByNameData
+import com.datastax.oss.driver.api.core.data.GettableByName
 import com.evolution.kafka.journal.cassandra.CassandraConsistencyConfig
 import com.evolution.kafka.journal.cassandra.SkafkaHelperExtension.*
 import com.evolution.kafka.journal.eventual.cassandra.CassandraHelper.*
+import com.evolution.scassandra.syntax.*
+import com.evolution.scassandra.{DecodeRow, TableName}
 import com.evolutiongaming.catshelper.DataHelper.*
-import com.evolutiongaming.scassandra.syntax.*
-import com.evolutiongaming.scassandra.{DecodeRow, TableName}
 import com.evolutiongaming.skafka.{Offset, Partition, Topic}
 
 import java.time.Instant
 import scala.collection.immutable.SortedSet
+import scala.concurrent.duration.*
+import scala.jdk.DurationConverters.*
 
 private[journal] object Pointer2Statements {
 
@@ -34,6 +36,12 @@ private[journal] object Pointer2Statements {
 
   object SelectTopics {
 
+    /**
+     * The query scans the whole table and may take longer than `basic.request.timeout`, which
+     * limits a request including its retries, hence the timeout of its own.
+     */
+    val Timeout: FiniteDuration = 10.minutes
+
     def of[F[_]: Monad: CassandraSession](
       name: TableName,
       consistencyConfig: CassandraConsistencyConfig.Read,
@@ -50,6 +58,7 @@ private[journal] object Pointer2Statements {
               prepared
                 .bind()
                 .setConsistencyLevel(consistencyConfig.value)
+                .setTimeout(Timeout.toJava)
                 .execute
                 .toList
                 .map { records =>
@@ -72,7 +81,7 @@ private[journal] object Pointer2Statements {
 
     object Result {
       implicit val decodeResult: DecodeRow[Result] = new DecodeRow[Result] {
-        def apply(row: GettableByNameData): Result = {
+        def apply(row: GettableByName): Result = {
           Result(row.decode[Option[Instant]]("created"))
         }
       }

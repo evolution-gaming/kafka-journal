@@ -3,7 +3,8 @@ package com.evolution.kafka.journal.eventual.cassandra
 import cats.Monad
 import cats.data.NonEmptyList as Nel
 import cats.syntax.all.*
-import com.datastax.driver.core.{BatchStatement, Row}
+import com.datastax.oss.driver.api.core.cql.{BatchStatement, DefaultBatchType, Row}
+import com.datastax.oss.driver.api.core.data.GettableByName
 import com.evolution.kafka.journal.*
 import com.evolution.kafka.journal.cassandra.KeyExtension.*
 import com.evolution.kafka.journal.cassandra.OriginExtension.*
@@ -16,9 +17,9 @@ import com.evolution.kafka.journal.cassandra.{CassandraConsistencyConfig, Record
 import com.evolution.kafka.journal.eventual.EventualPayloadAndType
 import com.evolution.kafka.journal.eventual.cassandra.CassandraHelper.*
 import com.evolution.kafka.journal.eventual.cassandra.HeadersHelper.*
+import com.evolution.scassandra.syntax.*
+import com.evolution.scassandra.{DecodeByName, EncodeByName, TableName}
 import com.evolutiongaming.catshelper.ToTry
-import com.evolutiongaming.scassandra.syntax.*
-import com.evolutiongaming.scassandra.{DecodeByName, EncodeByName, TableName}
 import com.evolutiongaming.sstream.Stream
 import scodec.bits.ByteVector
 
@@ -125,7 +126,7 @@ private[journal] object JournalStatements {
                 }
 
               prepared
-                .bind()
+                .boundStatementBuilder()
                 .encode(key)
                 .encode(segment)
                 .encode(record.event.seqNr)
@@ -141,16 +142,21 @@ private[journal] object JournalStatements {
                 .encode("metadata", record.event.metadata)(encodeByNameRecordMetadata)
                 .encode(record.event.headers)
                 .setConsistencyLevel(consistencyConfig.value)
+                .build()
             }
 
-            val statement = {
-              if (events.tail.isEmpty) {
-                statementOf(events.head)
-              } else {
-                events.foldLeft(new BatchStatement()) { (batch, record) => batch.add(statementOf(record)) }
-              }
+            if (events.tail.isEmpty) {
+              statementOf(events.head).first.void
+            } else {
+              events
+                .foldLeft(BatchStatement.builder(DefaultBatchType.LOGGED)) { (batch, record) =>
+                  batch.addStatement(statementOf(record))
+                }
+                .setConsistencyLevel(consistencyConfig.value)
+                .build()
+                .first
+                .void
             }
-            statement.setConsistencyLevel(consistencyConfig.value).first.void
           }
         }
       }
@@ -170,8 +176,9 @@ private[journal] object JournalStatements {
     ): F[SelectRecords[F]] = {
 
       implicit val encodeTry: JsonCodec.Decode[Try] = JsonCodec.Decode.summon[F].mapK(ToTry.functionK)
-      implicit val decodeByNameByteVector: DecodeByName[ByteVector] = DecodeByName[Array[Byte]]
-        .map { a => ByteVector.view(a) }
+      implicit val decodeByNameByteVector: DecodeByName[ByteVector] = { (data: GettableByName, name: String) =>
+        ByteVector.view(data.getByteBuffer(name))
+      }
 
       val query =
         s"""

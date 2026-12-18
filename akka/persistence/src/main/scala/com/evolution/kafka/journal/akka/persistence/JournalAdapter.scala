@@ -6,12 +6,10 @@ import cats.syntax.all.*
 import cats.{Monad, Parallel, ~>}
 import com.evolution.kafka.journal.*
 import com.evolution.kafka.journal.conversions.{ConversionMetrics, KafkaRead, KafkaWrite}
-import com.evolution.kafka.journal.eventual.cassandra.EventualCassandra
+import com.evolution.kafka.journal.eventual.cassandra.{CassandraCluster, EventualCassandra}
 import com.evolution.kafka.journal.eventual.{EventualJournal, EventualRead}
 import com.evolution.kafka.journal.util.Fail
 import com.evolutiongaming.catshelper.*
-import com.evolutiongaming.scassandra.CassandraClusterOf
-import com.evolutiongaming.scassandra.util.FromGFuture
 import com.evolutiongaming.skafka.consumer.ConsumerMetrics
 import com.evolutiongaming.skafka.producer.ProducerMetrics
 import com.evolutiongaming.skafka.{ClientId, CommonConfig}
@@ -32,9 +30,7 @@ trait JournalAdapter[F[_]] {
 object JournalAdapter {
 
   def make[
-    F[
-      _,
-    ]: Async: Parallel: LogOf: RandomIdOf: FromGFuture: MeasureDuration: ToTry: FromTry: FromJsResult: Fail: JsonCodec,
+    F[_]: Async: Parallel: LogOf: RandomIdOf: MeasureDuration: ToTry: FromTry: FromJsResult: Fail: JsonCodec,
     A,
   ](
     toKey: ToKey[F],
@@ -46,7 +42,6 @@ object JournalAdapter {
     log: Log[F],
     batching: Batching[F],
     appendMetadataOf: AppendMetadataOf[F],
-    cassandraClusterOf: CassandraClusterOf[F],
   ): Resource[F, JournalAdapter[F]] = {
     makeWithJournals[F, A](
       toKey = toKey,
@@ -58,14 +53,11 @@ object JournalAdapter {
       log = log,
       batching = batching,
       appendMetadataOf = appendMetadataOf,
-      cassandraClusterOf = cassandraClusterOf,
     ).map { case (adapter, _) => adapter }
   }
 
   def makeWithJournals[
-    F[
-      _,
-    ]: Async: Parallel: LogOf: RandomIdOf: FromGFuture: MeasureDuration: ToTry: FromTry: FromJsResult: Fail: JsonCodec,
+    F[_]: Async: Parallel: LogOf: RandomIdOf: MeasureDuration: ToTry: FromTry: FromJsResult: Fail: JsonCodec,
     A,
   ](
     toKey: ToKey[F],
@@ -77,28 +69,43 @@ object JournalAdapter {
     log: Log[F],
     batching: Batching[F],
     appendMetadataOf: AppendMetadataOf[F],
-    cassandraClusterOf: CassandraClusterOf[F],
   ): Resource[F, (JournalAdapter[F], Journals[F])] = {
-    makeWithJournals[F, A](
-      toKey = toKey,
-      origin = origin,
-      serializer = serializer,
-      journalReadWrite = journalReadWrite,
-      config = config,
-      metrics = metrics,
-      log = log,
-      batching = batching,
-      appendMetadataOf = appendMetadataOf,
-      cassandraClusterOf = cassandraClusterOf,
-      headCacheOf = (kafkaConsumerOf: KafkaConsumerOf[F], metrics: Option[HeadCacheMetrics[F]]) => {
-        implicit val kafkaConsumerOf1: KafkaConsumerOf[F] = kafkaConsumerOf
-        HeadCacheOf[F](metrics).pure[Resource[F, *]]
-      },
-    )
+    for {
+      cassandraCluster <- CassandraCluster.make[F](config.cassandra.client, config.cassandra.retries)
+      result <- makeWithJournals[F, A](
+        toKey = toKey,
+        origin = origin,
+        serializer = serializer,
+        journalReadWrite = journalReadWrite,
+        config = config,
+        metrics = metrics,
+        log = log,
+        batching = batching,
+        appendMetadataOf = appendMetadataOf,
+        cassandraCluster = cassandraCluster,
+        headCacheOf = (kafkaConsumerOf: KafkaConsumerOf[F], metrics: Option[HeadCacheMetrics[F]]) => {
+          implicit val kafkaConsumerOf1: KafkaConsumerOf[F] = kafkaConsumerOf
+          HeadCacheOf[F](metrics).pure[Resource[F, *]]
+        },
+      )
+    } yield result
   }
 
+  /**
+   * Same as the overload above, with a custom [[HeadCacheOf]], i.e. [[HeadCacheOf#sharded]], and a
+   * given Cassandra cluster.
+   *
+   * @param config
+   *   `cassandra.client` and `cassandra.retries` are not used, as the cluster is already created.
+   * @param cassandraCluster
+   *   Cassandra cluster to use, it is not closed by the adapter. Create it with
+   *   [[CassandraCluster.make]] and a session builder to register request trackers or metrics.
+   * @param headCacheOf
+   *   Creates [[HeadCacheOf]] from the Kafka consumer factory, which reports the consumer metrics,
+   *   and from the head cache metrics.
+   */
   def makeWithJournals[
-    F[_]: Async: Parallel: LogOf: RandomIdOf: FromGFuture: MeasureDuration: ToTry: FromTry: Fail: JsonCodec,
+    F[_]: Async: Parallel: LogOf: RandomIdOf: MeasureDuration: ToTry: FromTry: Fail: JsonCodec,
     A,
   ](
     toKey: ToKey[F],
@@ -110,7 +117,7 @@ object JournalAdapter {
     log: Log[F],
     batching: Batching[F],
     appendMetadataOf: AppendMetadataOf[F],
-    cassandraClusterOf: CassandraClusterOf[F],
+    cassandraCluster: CassandraCluster[F],
     headCacheOf: (KafkaConsumerOf[F], Option[HeadCacheMetrics[F]]) => Resource[F, HeadCacheOf[F]],
   ): Resource[F, (JournalAdapter[F], Journals[F])] = {
 
@@ -162,8 +169,8 @@ object JournalAdapter {
         config.cassandra,
         origin,
         metrics.eventual,
-        cassandraClusterOf,
         config.dataIntegrity,
+        cassandraCluster,
       )
       headCacheOf1 <- headCacheOf(kafkaConsumerOf, metrics.headCache)
       journals <- journal(eventualJournal)(kafkaConsumerOf, kafkaProducerOf, headCacheOf1)
