@@ -42,7 +42,7 @@ object Dependencies {
   }
 
   object Logback {
-    private val version = "1.6.9"
+    private val version = "1.6.10"
     val Core = "ch.qos.logback" % "logback-core" % version
     val Classic = "ch.qos.logback" % "logback-classic" % version
   }
