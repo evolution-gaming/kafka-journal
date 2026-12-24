@@ -160,7 +160,8 @@ private[journal] object PartitionCache {
      *   The last _replicated_ offset seen by [[PartitionCache]] in Cassandra (or another long term
      *   storage).
      * @param entries
-     *   Information about non-replicated events seen by [[PartitionCache]] in Kafka.
+     *   Information about non-replicated events seen by [[PartitionCache]] in Kafka, `None` if all
+     *   the records seen are replicated.
      * @param listeners
      *   Listener waiting for latest [[HeadInfo]] to appear in the cache.
      */
@@ -172,10 +173,10 @@ private[journal] object PartitionCache {
     ) { self =>
 
       /**
-       * Checks if current state is ahead of Cassandra.
+       * Checks if all the records up to the given offset, inclusive, are known to be replicated.
        *
        * @param offset
-       *   The current offset (offset of the marker).
+       *   Offset of a record in the partition.
        * @see
        *   [[Result.Now.Ahead]] for more details.
        */
@@ -362,55 +363,61 @@ private[journal] object PartitionCache {
                       state
                         .liftTo[F]
                         .flatMap { state =>
-                          val recordsById = records.toVector.collect {
-                            case Record(offset, Some(data)) if state.offset.forall { _ < offset } => (offset, data)
-                          }.groupBy { case (_, data) => data.id }
-                          val entriesNotLimited = Entries.add(state.entries, bounds, recordsById)
-                          entriesNotLimited
-                            .limit(maxSize, dropUponLimit)
-                            .flatMap { entries =>
-                              val listeners = state.listeners
-                              val (listeners1, effect) = listeners.foldLeft((listeners, ().pure[F])) {
-                                case ((listeners, effect), (listenerId, listener)) =>
-                                  entriesNotLimited
-                                    .result[F](listener.id, listener.offset, state.offset)
-                                    .fold {
-                                      (listeners, effect)
-                                    } { result =>
-                                      (
-                                        listeners - listenerId,
-                                        effect.productR {
-                                          listener
-                                            .deferred
-                                            .complete(result.asRight)
-                                            .void
-                                        },
-                                      )
-                                    }
+                          if (state.ahead(bounds.max)) {
+                            none[Diff]
+                              .asRight[Int]
+                              .pure[F]
+                          } else {
+                            val recordsById = records.toVector.collect {
+                              case Record(offset, Some(data)) if state.offset.forall { _ < offset } => (offset, data)
+                            }.groupBy { case (_, data) => data.id }
+                            val entriesNotLimited = Entries.add(state.entries, bounds, recordsById)
+                            entriesNotLimited
+                              .limit(maxSize, dropUponLimit)
+                              .flatMap { entries =>
+                                val listeners = state.listeners
+                                val (listeners1, effect) = listeners.foldLeft((listeners, ().pure[F])) {
+                                  case ((listeners, effect), (listenerId, listener)) =>
+                                    entriesNotLimited
+                                      .result[F](listener.id, listener.offset, state.offset)
+                                      .fold {
+                                        (listeners, effect)
+                                      } { result =>
+                                        (
+                                          listeners - listenerId,
+                                          effect.productR {
+                                            listener
+                                              .deferred
+                                              .complete(result.asRight)
+                                              .void
+                                          },
+                                        )
+                                      }
+                                }
+                                set
+                                  .apply {
+                                    state
+                                      .copy(listeners = listeners1, entries = entries.some)
+                                      .asRight
+                                  }
+                                  .flatMap {
+                                    case true =>
+                                      effect.as {
+                                        state
+                                          .entries
+                                          .flatMap { entries =>
+                                            Diff.of(prev = entries.bounds.max, next = bounds.max)
+                                          }
+                                          .asRight[Int]
+                                      }
+                                    case false =>
+                                      (counter + 1)
+                                        .asLeft[Option[Diff]]
+                                        .pure[F]
+                                  }
+                                  .uncancelable
                               }
-                              set
-                                .apply {
-                                  state
-                                    .copy(listeners = listeners1, entries = entries.some)
-                                    .asRight
-                                }
-                                .flatMap {
-                                  case true =>
-                                    effect.as {
-                                      state
-                                        .entries
-                                        .flatMap { entries =>
-                                          Diff.of(prev = entries.bounds.max, next = bounds.max)
-                                        }
-                                        .asRight[Int]
-                                    }
-                                  case false =>
-                                    (counter + 1)
-                                      .asLeft[Option[Diff]]
-                                      .pure[F]
-                                }
-                                .uncancelable
-                            }
+                          }
                         }
                   }
               }
