@@ -432,6 +432,24 @@ class PartitionCacheSpec extends AsyncFunSuite with Matchers {
       .run()
   }
 
+  test("get Result.empty and add replicated offset") {
+    partitionCacheOf()
+      .use { cache =>
+        for {
+          _ <- cache.remove(offset0)
+          a <- cache.get(id0, offset1)
+          a <- a.matchOrError { case a: Result.Later.Empty[IO] => a.value }
+          _ <- cache.add(Record(id0, offset0, actionHeader))
+          b <- a.timeout(10.millis).attempt
+          _ <- IO { b should matchPattern { case Left(_: TimeoutException) => } }
+          _ <- cache.add(Record(id0, offset1, actionHeader))
+          a <- a
+          _ <- IO { a shouldEqual Result.value(HeadInfo.empty) }
+        } yield {}
+      }
+      .run()
+  }
+
   test("get Result.empty and remove same offset") {
     partitionCacheOf()
       .use { cache =>
@@ -950,6 +968,19 @@ class PartitionCacheSpec extends AsyncFunSuite with Matchers {
           _ <- cache.get(id0, offset2)
           a <- cache.isEmpty
           _ <- IO { a shouldEqual false }
+        } yield {}
+      }
+      .run()
+  }
+
+  test("isEmpty when the added record is already replicated") {
+    partitionCacheOf()
+      .use { cache =>
+        for {
+          _ <- cache.remove(offset0)
+          _ <- cache.add(Record(id0, offset0, actionHeader))
+          a <- cache.isEmpty
+          _ <- IO { a shouldEqual true }
         } yield {}
       }
       .run()
